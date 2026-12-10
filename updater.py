@@ -263,6 +263,50 @@ def daily_health(args, report, phase):
     check_sites(args.health_urls, results)
 
 
+def prepare_branch_scope(args, report):
+    if not getattr(args, 'daily', False) or not getattr(args, 'site_health_mapping', None):
+        return
+    from branch_health import blocked_branches
+    blocked = blocked_branches(report['sites_before'], args.site_health_mapping,
+                               report['https_before'])
+    report['blocked_php_branches'] = sorted(blocked)
+    if blocked:
+        # Independent admin copies/aliases can share branch dependencies.
+        # Never isolate through an unknown admin runtime.
+        for item in report.get('independent_php_before', []):
+            if item['path'] not in getattr(args, 'runtime_updates', {}):
+                raise RuntimeError('Unmapped admin PHP dependency; isolation refused')
+        args.health_urls = [item['url'] for item in report['https_before'] if 'error' not in item]
+        if not args.health_urls:
+            raise RuntimeError('No healthy site endpoints remain')
+        report['partial_maintenance'] = True
+
+
+def package_allowed(args, report, name):
+    from branch_health import package_branch
+    return package_branch(name) not in report.get('blocked_php_branches', [])
+
+
+def prepare_admin_plan(args, report):
+    from branch_health import ensure_allowed_transaction
+    ensure_allowed_transaction(report['preview'], report.get('blocked_php_branches', []))
+    settings = getattr(args, 'runtime_updates', {})
+    if not settings:
+        return []
+    from panel_maintenance import plan_copies
+    return plan_copies(settings, report.get('independent_php_before', []),
+                       report.get('php_before', {}), report['backend'],
+                       report.get('blocked_php_branches', []))
+
+
+def apply_admin_plan(args, report, plan):
+    if not plan:
+        return
+    from panel_maintenance import maintain
+    window(args.window_start, args.window_end)
+    maintain(plan, report['backend'], bool(report.get('transaction_completed')), report)
+
+
 def apply_backup(args):
     if (getattr(args, 'daily', False) or getattr(args, 'secure_update', False)) and getattr(args, 'operator_snapshot_confirmed', False):
         return {'method': 'operator-confirmed-snapshot', 'verified_by_updater': False}
@@ -353,7 +397,11 @@ def wait_for_workers(args, report, phase, timeout=30):
 def execute(args, report):
     preflight(args, report)
     if getattr(args, 'daily', False):
-        daily_health(args, report, 'before')
+        try:
+            daily_health(args, report, 'before')
+        except RuntimeError:
+            if not getattr(args, 'site_health_mapping', None) or not report.get('https_before'):
+                raise
         if any(process['deleted'] for process in report['processes_before']):
             refresh_daily_workers(args, report)
             report['processes_before'] = wait_for_workers(args, report, 'retry_before')
@@ -402,7 +450,8 @@ def execute(args, report):
         inventory_report(installed, report)
         if args.manual:
             manual_commands(installed, report)
-        for name in sorted(set(p.name for p in installed)):
+        prepare_branch_scope(args, report)
+        for name in sorted(set(p.name for p in installed if package_allowed(args, report, p.name))):
             base.upgrade(name)
         base.resolve(allow_erasing=False)
         incoming = list(base.transaction.install_set)
@@ -415,7 +464,8 @@ def execute(args, report):
         if not args.apply:
             return
         verify_approved_preview(args, report)
-        if incoming or not getattr(args, 'daily', False):
+        admin_plan = prepare_admin_plan(args, report)
+        if incoming or admin_plan or not getattr(args, 'daily', False):
             report['backup'] = apply_backup(args)
             window(args.window_start, args.window_end)
         if incoming:
@@ -436,6 +486,7 @@ def execute(args, report):
                     raise RuntimeError('Post-transaction RPM verification failed')
             refresh_daily_workers(args, report)
         report['php_after'] = versions(installed, report.setdefault('warnings', []))
+        apply_admin_plan(args, report, admin_plan)
     postflight(args, report)
 
 
@@ -448,8 +499,13 @@ def postflight(args, report):
         report['processes_after'] = processes()
     from runtime_inventory import independent_runtimes
     report['independent_php_after'] = independent_runtimes(report['php_after'])
-    report['coverage_complete'] = not any(item['state'] != 'managed-alias'
-                                         for item in report['independent_php_after'])
+    completed_admin = {item['target']: item for item in report.get('admin_runtime_updates', [])}
+    report['coverage_complete'] = not any(
+        item['state'] != 'managed-alias' and not (
+            item['path'] in completed_admin and
+            completed_admin[item['path']].get('sha256') == item.get('sha256') and
+            item['state'] == 'independent-copy-matches-current-package')
+        for item in report['independent_php_after'])
     from site_audit import audit_sites
     report['sites_after'] = audit_sites(report['php_after'], report['processes_after'])
     report['ols_after'] = run(['systemctl', 'is-active', 'lsws'])
@@ -739,6 +795,8 @@ def main(argv=None):
             from daily import load_config, maintenance_window
             config = load_config()
             args.health_urls = config['https_urls']
+            args.site_health_mapping = config.get('site_health_mapping')
+            args.runtime_updates = config.get('runtime_updates', {})
             args.operator_snapshot_confirmed = config.get('operator_snapshot_confirmed') is True
             args.backup = config.get('backup')
             args.backup_sha256 = config.get('backup_sha256')
@@ -754,9 +812,9 @@ def main(argv=None):
             lock = open('/run/lock/cyberpanel-php-security-updater.lock', 'a')
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         execute(args, report)
-        report['status'] = 'ok' if report.get('coverage_complete', True) else 'incomplete'
+        report['status'] = 'ok' if report.get('coverage_complete', True) and not report.get('partial_maintenance') else 'incomplete'
         if report['status'] == 'incomplete':
-            report['error'] = 'Independent panel/WebAdmin PHP coverage requires operator review'
+            report['error'] = 'Some shared PHP branches or independent admin runtimes require operator review'
     except (Exception, KeyboardInterrupt) as exc:
         report['error'] = str(exc)
         if args.daily and report.get('transaction_started') and 'https_after' not in report:

@@ -30,6 +30,32 @@ def load_config(path=CONFIG):
         if (parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None
                 or parsed.password is not None or parsed.fragment or any(c.isspace() for c in url)):
             raise RuntimeError('Health URLs must use HTTPS without credentials or fragments')
+    mapping = config.get('site_health_mapping')
+    if mapping is not None:
+        if (not isinstance(mapping, dict) or set(mapping) != set(urls)
+                or not all(isinstance(v, str) and v for v in mapping.values())):
+            raise RuntimeError('site_health_mapping must map every HTTPS URL to its local vhost name')
+    runtime = config.get('runtime_updates', {})
+    if not isinstance(runtime, dict):
+        raise RuntimeError('runtime_updates must be an object')
+    from runtime_inventory import TARGETS
+    from branch_health import binary_branch
+    targets = {path for role, path in TARGETS}
+    for target, setting in runtime.items():
+        if (target not in targets or not isinstance(setting, dict)
+                or not binary_branch(setting.get('source'))
+                or setting.get('compatibility_confirmed') is not True):
+            raise RuntimeError('Runtime replacement requires an explicit compatible installed LSPHP source')
+        url = setting.get('health_url')
+        if not isinstance(url, str):
+            raise RuntimeError('Runtime-specific HTTPS health URL required')
+        parsed = urlsplit(url)
+        if (parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None
+                or parsed.password is not None or parsed.fragment or any(c.isspace() for c in url)):
+            raise RuntimeError('Invalid runtime health URL')
+        digest = setting.get('expected_old_sha256')
+        if digest is not None and (not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest)):
+            raise RuntimeError('Invalid runtime expected_old_sha256')
     recipient = config.get('notification_email')
     if recipient is not None:
         if not isinstance(recipient, str) or not re.fullmatch(r'[A-Za-z0-9.!#$%&*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', recipient):

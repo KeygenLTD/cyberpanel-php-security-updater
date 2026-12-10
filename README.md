@@ -17,7 +17,7 @@ Update the LiteSpeed PHP packages your sites already use. A site on PHP 8.3 can 
 
 ## Releases and licensing
 
-Version 0.2.0 addresses the CyberPanel team's review. [GitHub Releases](https://github.com/KeygenLTD/cyberpanel-php-security-updater/releases) lists published packages and their SHA-256 checksums. A package is published only after the unit, AlmaLinux and Ubuntu integration jobs pass. For reproducible installations use a published release tag rather than a moving branch; verify both the checksum and the GitHub Sigstore-signed build provenance before extracting an archive. Do not execute the moving main branch as root.
+Version 0.2.1 addresses the CyberPanel team's review. [GitHub Releases](https://github.com/KeygenLTD/cyberpanel-php-security-updater/releases) lists published packages and their SHA-256 checksums. A package is published only after the unit, AlmaLinux and Ubuntu integration jobs pass. For reproducible installations use a published release tag rather than a moving branch; verify both the checksum and the GitHub Sigstore-signed build provenance before extracting an archive. Do not execute the moving main branch as root.
 
 This independent project is licensed under the [MIT License](LICENSE). It is not an official CyberPanel or LiteSpeed product. Automated restore is not provided; a current, tested backup or operator-confirmed recovery snapshot and post-update site checks are required.
 
@@ -26,7 +26,7 @@ This independent project is licensed under the [MIT License](LICENSE). It is not
 On a supported server, download the pinned release as an unprivileged user. Install GitHub CLI from a trusted package source first. Verify the archive before elevating privileges.
 
 ```bash
-version=0.2.0
+version=0.2.1
 repo=KeygenLTD/cyberpanel-php-security-updater
 name=cyberpanel-php-security-updater-$version
 gh release download "v$version" -R "$repo" -p "$name.tar.gz" -p "$name.tar.gz.sha256"
@@ -88,7 +88,7 @@ systemctl list-timers cyberpanel-php-security-update.timer
 sudo journalctl -u cyberpanel-php-security-update.service -n 50 --no-pager
 ```
 
-To stop future scheduled runs, use `sudo systemctl disable --now cyberpanel-php-security-update.timer`. If the journal reports `transaction_completed: true` alongside an error, packages changed and a follow-up check failed. Check the site before retrying. Optional `notification_email` in daily.json sends failure notices through a configured local sendmail-compatible transport; acceptance is not delivery confirmation. A failed pre-update URL still blocks the shared package transaction rather than risk updating unhealthy sites. Stale workers trigger a bounded refresh/recheck; persistent stale mappings block updates.
+To stop future scheduled runs, use `sudo systemctl disable --now cyberpanel-php-security-update.timer`. If the journal reports `transaction_completed: true` alongside an error, packages changed and a follow-up check failed. Check the site before retrying. Optional `notification_email` in daily.json sends failure notices through a configured local sendmail-compatible transport; acceptance is not delivery confirmation. By default a failed pre-update URL blocks the transaction. For opt-in branch isolation, configure `site_health_mapping` mapping every `https_urls` entry to its exact local vhost name (e.g. `{"https://example.com/":"example.com"}`). All discovered vhosts must have resolved PHP handlers and be covered; all sites sharing a failed site's PHP branch are excluded together. Unknown admin PHP dependencies prevent isolation. Partial maintenance returns exit code 2 and triggers configured failure mail. Stale workers trigger a bounded refresh/recheck; persistent stale mappings block updates.
 
 ## Manual security scan
 
@@ -103,7 +103,23 @@ Repeated scans reuse results for unchanged files, including previous findings. N
 
 ## Panel PHP and WebAdmin coverage
 
-The separate CyberPanel/phpMyAdmin and OpenLiteSpeed WebAdmin PHP paths are inventoried independently. A true symlink to a managed package binary follows package upgrades; a separate copy, even if its current hash matches, requires vendor-specific maintenance and returns incomplete coverage. The updater does not overwrite independently managed binaries, restart panel services, or claim that panel/phpMyAdmin/WebAdmin HTTP functionality is verified. See [CyberPanel's response plan](https://cyberpanel.net/blog/php-security-october-2026-cyberpanel-response) for the vendor procedure. OS PHP and nonstandard custom runtimes are outside this updater's package scope.
+Daily mode optionally maintains separate panel and WebAdmin copies using root-owned `daily.json` configuration. This is not a CyberPanel or OpenLiteSpeed upgrade and does not install an unrelated package. Each target requires explicit vendor compatibility confirmation, a same-branch installed LSPHP source and a real HTTPS health endpoint for that runtime.
+
+```json
+{
+  "runtime_updates": {
+    "/usr/local/lscp/fcgi-bin/lsphp": {
+      "source": "/usr/local/lsws/lsphp83/bin/lsphp",
+      "compatibility_confirmed": true,
+      "health_url": "https://panel.example.com:8090/",
+      "expected_old_sha256": "REPLACE_WITH_ACTUAL_64_HEX_DIGEST_IF_COPY_DIFFERS"
+    }
+  }
+}
+```
+
+Merge this object into the existing daily configuration, with the actual compatible source and real endpoint; omit expected_old_sha256 if the existing copy matches the source. A WebAdmin target (`/usr/local/lsws/admin/fcgi-bin/admin_php` or `lsphp`) can be configured similarly **only if the operator has confirmed the vendor-specific build compatibility**. Do not blindly substitute a website PHP binary for a custom WebAdmin build. Package-owned targets are never overwritten; use their vendor package workflow. The updater retains a private original binary, stages and verifies the replacement, restarts the appropriate service, checks HTTPS, and restores the original binary if the replacement fails. This restores only that file, not the website package transaction. A successful HTTP response is not proof of authenticated phpMyAdmin or WebAdmin functionality; configure a meaningful endpoint and verify actual panel operations. Unconfigured or unverifiable independent runtimes are reported as incomplete coverage.
+
 
 ## One-off updates
 

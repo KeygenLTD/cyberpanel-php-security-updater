@@ -16,13 +16,13 @@ class DebPackage:
         return '{}:{}={}'.format(self.name, self.arch, self.version)
 
 
-def plan(cache, compare, require_trust=True):
+def plan(cache, compare, require_trust=True, allowed=lambda name: True):
     installed = [DebPackage(p, p.installed) for p in cache
                  if p.is_installed and u.PACKAGE.fullmatch(p.name.split(':')[0])]
     for package in cache:
         if not package.is_installed or not u.PACKAGE.fullmatch(package.name.split(':')[0]):
             continue
-        if package.is_upgradable:
+        if package.is_upgradable and allowed(package.name.split(':')[0]):
             package.mark_install(auto_fix=False, auto_inst=False, from_user=True)
     if cache.broken_count:
         raise RuntimeError('APT dependencies are broken or additional packages are needed')
@@ -67,7 +67,9 @@ def execute_apt(args, report):
             installed = [DebPackage(p, p.installed) for p in cache
                          if p.is_installed and u.PACKAGE.fullmatch(p.name.split(':')[0])]
             u.inventory_report(installed, report)
-            installed, incoming, preview = plan(cache, apt_pkg.version_compare)
+            u.prepare_branch_scope(args, report)
+            installed, incoming, preview = plan(cache, apt_pkg.version_compare,
+                                               allowed=lambda name: u.package_allowed(args, report, name))
             if args.manual:
                 u.manual_commands(installed, report)
             report['preview'] = preview
@@ -76,7 +78,8 @@ def execute_apt(args, report):
             if not args.apply:
                 return
             u.verify_approved_preview(args, report)
-            if incoming or not getattr(args, 'daily', False):
+            admin_plan = u.prepare_admin_plan(args, report)
+            if incoming or admin_plan or not getattr(args, 'daily', False):
                 report['backup'] = u.apply_backup(args)
                 u.window(args.window_start, args.window_end)
             if incoming:
@@ -95,6 +98,7 @@ def execute_apt(args, report):
                         raise RuntimeError('Post-transaction DPKG version verification failed')
                 u.refresh_daily_workers(args, report)
             report['php_after'] = u.versions(installed)
+            u.apply_admin_plan(args, report, admin_plan)
         finally:
             cache.close()
     u.postflight(args, report)
