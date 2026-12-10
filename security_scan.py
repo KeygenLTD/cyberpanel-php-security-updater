@@ -12,6 +12,10 @@ except ImportError:  # Windows unit-test compatibility; production target is Lin
 import re
 import shutil
 import stat
+import errno
+import uuid
+from safe_io import (terminal_text, open_directory, open_regular, open_regular_at,
+                     private_directory_at)
 
 from scan_cache import MISS, fingerprint, scan_cache
 
@@ -40,7 +44,7 @@ DEFAULT_QUARANTINE = Path('/var/lib/cyberpanel-php-security-updater/quarantine')
 
 def sha256_file(path):
     digest = hashlib.sha256()
-    with path.open('rb') as stream:
+    with open_regular(path) as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b''):
             digest.update(block)
     return digest.hexdigest()
@@ -60,14 +64,21 @@ def discover_web_roots(home=Path('/home')):
     if not home.is_dir():
         return roots
     for child in home.iterdir():
+        if child.is_symlink() or not child.is_dir():
+            continue
         candidate = child / 'public_html'
-        if candidate.is_dir():
+        if candidate.is_dir() and not candidate.is_symlink():
             roots.append(candidate)
+        # CyberPanel default child domains are siblings of public_html.
+        for sub in child.iterdir():
+            if (not sub.is_symlink() and sub.is_dir() and
+                    re.fullmatch(r'[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+', sub.name)):
+                roots.append(sub)
     return sorted(set(roots))
 
 
 def read_text_limited(path, max_bytes=MAX_FILE_BYTES):
-    with path.open('rb') as stream:
+    with open_regular(path) as stream:
         data = stream.read(max_bytes + 1)
     truncated = len(data) > max_bytes
     data = data[:max_bytes]
@@ -191,7 +202,7 @@ def suspicious_persistence(cutoff, cache=None):
                         }
                     if cache:
                         cache.put('persistence', path, st, finding)
-            except (OSError, UnicodeError):
+            except (OSError, UnicodeError, RuntimeError):
                 continue
             if finding:
                 candidates.append(finding)
@@ -214,20 +225,21 @@ def related_log_hits(finding, limit=20):
             try:
                 if log.stat().st_size > 100 * 1024 * 1024:
                     continue
-                with log.open('r', errors='replace') as stream:
-                    for line_no, line in enumerate(stream, 1):
+                with open_regular(log) as stream:
+                    for line_no, raw in enumerate(stream, 1):
+                        line = raw.decode('utf-8', errors='replace')
                         if needle in line:
                             hits.append({'log': str(log), 'line': line_no, 'text': line.rstrip()[:500]})
                             if len(hits) >= limit:
                                 break
-            except (OSError, UnicodeError):
+            except (OSError, UnicodeError, RuntimeError):
                 continue
     return hits
 
 
 def inspect_web_file(path, st):
     if path.suffix.lower() not in TEXT_EXTENSIONS and path.name != '.htaccess':
-        with path.open('rb') as probe:
+        with open_regular(path) as probe:
             head = probe.read(min(st.st_size, 128 * 1024)).lower()
         if b'<?php' not in head and b'<?=' not in head:
             return None
@@ -290,7 +302,7 @@ def scan(days=7, deep=False, roots=None, progress=None, since=None, cache=None):
                         continue
                     if cache:
                         cache.put('web', path, st, finding)
-            except OSError:
+            except (OSError, RuntimeError):
                 continue
             if not finding:
                 continue
@@ -331,43 +343,101 @@ def scan(days=7, deep=False, roots=None, progress=None, since=None, cache=None):
     }
 
 
+def _digest_fd(fd):
+    os.lseek(fd, 0, os.SEEK_SET)
+    digest = hashlib.sha256()
+    for block in iter(lambda: os.read(fd, 1024 * 1024), b''):
+        digest.update(block)
+    return digest.hexdigest()
+
+
+def _identity(st):
+    return (st.st_dev, st.st_ino)
+
+
 def quarantine(path, expected_sha256, root=DEFAULT_QUARANTINE):
-    path = Path(path)
-    if path.is_symlink() or not path.is_file():
-        raise RuntimeError('Refusing to quarantine non-regular file or symlink')
-    actual = sha256_file(path)
-    if actual != expected_sha256:
-        raise RuntimeError('File changed since scan; refusing quarantine')
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(str(root), 0o700)
-    target_dir = root / actual
-    target_dir.mkdir(mode=0o700, exist_ok=True)
-    target = target_dir / path.name
-    if target.exists():
-        raise RuntimeError('Quarantine target already exists')
-    metadata = {
-        'original_path': str(path),
-        'sha256': actual,
-        'quarantined_at': dt.datetime.now(dt.timezone.utc).isoformat(),
-    }
+    """Move into a private staging directory, then verify the moved inode.
+
+    Never chmod a source inode or follow a swapped link. Cross-filesystem
+    moves fail closed; an ambiguous moved entry stays isolated for review.
+    """
+    path, root = Path(path).absolute(), Path(root).absolute()
+    if not re.fullmatch(r'[0-9a-f]{64}', expected_sha256):
+        raise RuntimeError('Invalid expected SHA256')
+    parent = open_directory(path.parent)
+    source = quarantine_parent = dest = stage = moved = None
     try:
-        os.replace(str(path), str(target))
-    except OSError:
-        with path.open('rb') as src, target.open('xb') as dst:
-            shutil.copyfileobj(src, dst, 1024 * 1024)
-            dst.flush()
-            os.fsync(dst.fileno())
-        if sha256_file(target) != actual:
-            target.unlink()
-            raise RuntimeError('Quarantine copy verification failed')
-        path.unlink()
-    os.chmod(str(target), 0o600)
-    manifest = target_dir / 'manifest.json'
-    with manifest.open('x') as stream:
-        json.dump(metadata, stream, indent=2, sort_keys=True)
-        stream.write('\n')
-    os.chmod(str(manifest), 0o600)
-    return {'target': str(target), 'manifest': str(manifest), 'sha256': actual}
+        source = open_regular_at(parent, path.name)
+        original = os.fstat(source)
+        if original.st_nlink != 1 or _digest_fd(source) != expected_sha256:
+            raise RuntimeError('File changed since scan or has multiple hard links; refusing quarantine')
+        # The application state parent must already be private/trusted.
+        # Create the final root through its pinned, non-symlink parent.
+        quarantine_parent = open_directory(root.parent)
+        dest = private_directory_at(quarantine_parent, root.name)
+        # Fresh directory per event prevents overwriting any prior evidence.
+        key = expected_sha256 + '-' + uuid.uuid4().hex
+        os.mkdir(key, 0o700, dir_fd=dest)
+        stage = private_directory_at(dest, key)
+        before_move = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        if _identity(before_move) != _identity(original) or before_move.st_nlink != 1:
+            raise RuntimeError('File changed before quarantine')
+        try:
+            os.rename(path.name, 'payload', src_dir_fd=parent, dst_dir_fd=stage)
+        except OSError as exc:
+            if exc.errno == errno.EXDEV:
+                raise RuntimeError('Quarantine needs a private destination on the same filesystem; file was not copied or removed') from exc
+            raise
+        # Rename could have raced. The destination is controlled by root;
+        # inspect using NOFOLLOW and never operate on an unexpected inode.
+        try:
+            moved = open_regular_at(stage, 'payload')
+            st = os.fstat(moved)
+            if (_identity(st) != _identity(original) or st.st_nlink != 1
+                    or _digest_fd(moved) != expected_sha256):
+                raise RuntimeError('Moved entry does not match approved file')
+        except (OSError, RuntimeError) as exc:
+            raise RuntimeError('Quarantine race detected; isolated entry requires manual review: ' +
+                               str(root / key / 'payload')) from exc
+        # Create a NEW root-owned copy with restrictive permissions. Never
+        # chmod a site-owned inode, which may acquire hardlinks or be held open.
+        out = os.open('evidence', os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                      os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=stage)
+        try:
+            os.lseek(moved, 0, os.SEEK_SET)
+            with os.fdopen(os.dup(moved), 'rb') as src, os.fdopen(os.dup(out), 'wb') as dst:
+                shutil.copyfileobj(src, dst, 1024 * 1024)
+                dst.flush()
+                os.fsync(dst.fileno())
+            os.fchmod(out, 0o600)
+        finally:
+            os.close(out)
+        proof = open_regular_at(stage, 'evidence')
+        try:
+            if _digest_fd(proof) != expected_sha256:
+                raise RuntimeError('Quarantine evidence changed during copy; review isolated entry')
+        finally:
+            os.close(proof)
+        metadata = {'original_path': str(path), 'sha256': expected_sha256,
+                    'quarantined_at': dt.datetime.now(dt.timezone.utc).isoformat()}
+        fd = os.open('manifest.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                     os.O_NOFOLLOW, 0o600, dir_fd=stage)
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(metadata, stream, indent=2, sort_keys=True)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.fsync(stage)
+        os.unlink('payload', dir_fd=stage)
+        os.fsync(stage)
+        os.fsync(parent)
+        os.fsync(dest)
+        return {'target': str(root / key / 'evidence'), 'manifest': str(root / key / 'manifest.json'),
+                'sha256': expected_sha256}
+    finally:
+        for fd in (moved, stage, dest, quarantine_parent, source, parent):
+            if fd is not None:
+                os.close(fd)
 
 
 def evidence_preview(path, max_lines=80):
@@ -395,16 +465,16 @@ def human_summary(report):
     if report['findings']:
         lines.append('')
         for finding in report['findings']:
-            lines.append('[{}] {}  score={}/100'.format(finding['severity'], finding['path'], finding['score']))
+            lines.append('[{}] {}  score={}/100'.format(terminal_text(finding['severity']), terminal_text(finding['path']), finding['score']))
             lines.append('  SHA256: {}'.format(finding['sha256']))
-            lines.append('  Modified: {}  Owner: {}'.format(finding['modified'], finding['owner']))
+            lines.append('  Modified: {}  Owner: {}'.format(terminal_text(finding['modified']), terminal_text(finding['owner'])))
             for reason in finding['reasons']:
-                lines.append('  - {}'.format(reason))
+                lines.append('  - {}'.format(terminal_text(reason)))
     if report['persistence_findings']:
         lines.append('')
         lines.append('Persistence / temp indicators:')
         for item in report['persistence_findings']:
-            lines.append('  - {} ({})'.format(item['path'], item['reason']))
+            lines.append('  - {} ({})'.format(terminal_text(item['path']), terminal_text(item['reason'])))
     lines.append('')
     lines.append('No files were deleted automatically.')
     return '\n'.join(lines)
@@ -413,7 +483,7 @@ def human_summary(report):
 def interactive_review(report):
     for finding in report['findings']:
         print('')
-        print('[{}] {}  {}/100'.format(finding['severity'], finding['path'], finding['score']))
+        print('[{}] {}  {}/100'.format(terminal_text(finding['severity']), terminal_text(finding['path']), finding['score']))
         while True:
             choice = input('[V]iew evidence  [L]ogs  [Q]uarantine  [I]gnore  [N]ext: ').strip().lower()
             if choice in ('i', 'n', ''):
@@ -423,20 +493,20 @@ def interactive_review(report):
                 if not rows:
                     print('No execution-oriented lines selected for preview.')
                 for line_no, text in rows:
-                    print('{:>6}: {}'.format(line_no, text))
+                    print('{:>6}: {}'.format(line_no, terminal_text(text)))
             elif choice == 'l':
                 hits = related_log_hits(finding)
                 if not hits:
                     print('No related filename hits found in searched logs.')
                 for hit in hits:
-                    print('{}:{} {}'.format(hit['log'], hit['line'], hit['text']))
+                    print('{}:{} {}'.format(terminal_text(hit['log']), hit['line'], terminal_text(hit['text'])))
             elif choice == 'q':
                 confirm = input('Type QUARANTINE to move this file out of the web root: ').strip()
                 if confirm != 'QUARANTINE':
                     print('Cancelled.')
                     continue
                 result = quarantine(finding['path'], finding['sha256'])
-                print('Quarantined: {}'.format(result['target']))
+                print('Quarantined: {}'.format(terminal_text(result['target'])))
                 break
             else:
                 print('Unknown choice.')
@@ -444,14 +514,14 @@ def interactive_review(report):
 
 def live_progress(event, **data):
     if event == 'root_start':
-        print('[{}/{}] Scanning {}'.format(data['index'], data['total'], data['root']), flush=True)
+        print('[{}/{}] Scanning {}'.format(data['index'], data['total'], terminal_text(data['root'])), flush=True)
     elif event == 'progress':
         print('  Files checked: {}  |  this site: {}  |  findings: {}'.format(
             data['inspected'], data['root_inspected'], data['findings']), flush=True)
     elif event == 'finding':
         finding = data['finding']
         print('  [{}] {}  score={}/100'.format(
-            finding['severity'], finding['path'], finding['score']), flush=True)
+            terminal_text(finding['severity']), terminal_text(finding['path']), finding['score']), flush=True)
     elif event == 'root_done':
         print('  Done: {} files on this site, {} total finding(s)'.format(
             data['root_inspected'], data['findings']), flush=True)
@@ -469,7 +539,7 @@ def run_security_scan(days=7, deep=False, interactive=False, json_output=False, 
         print('CyberPanel Security Scan')
         print('Live progress enabled.\n')
     if not json_output and since:
-        print('Scan window: {} -> now'.format(since))
+        print('Scan window: {} -> now'.format(terminal_text(since)))
     if deep or os.geteuid() != 0:
         report = scan(days=days, deep=deep, progress=progress, since=since)
     else:

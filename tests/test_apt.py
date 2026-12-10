@@ -4,6 +4,9 @@ import subprocess
 import tempfile
 from types import SimpleNamespace as NS
 import unittest
+from unittest.mock import patch
+import datetime as dt
+import updater as u
 
 import apt_backend as backend
 
@@ -86,16 +89,23 @@ class AptIntegration(unittest.TestCase):
             subprocess.check_call(gpg + ['--clearsign', '--output', str(repo / 'InRelease'), str(repo / 'Release')])
             source = Path('/etc/apt/sources.list.d/lsphp-fixture.list')
             source.write_text('deb [signed-by={}] file:{} ./\n'.format(key, repo))
-            with apt_pkg.SystemLock():
-                cache = apt.Cache(memonly=True)
-                cache.update(raise_on_error=True)
-                cache.open()
-                installed, incoming, preview = backend.plan(cache, apt_pkg.version_compare)
-                self.assertEqual(len(preview), 1)
-                self.assertEqual(incoming[0].version, '2')
-                cache.fetch_archives(allow_unauthenticated=False)
-                self.assertTrue(cache.commit(allow_unauthenticated=False))
-                cache.close()
+            # Run the real secure-update APT backend, not just its resolver.
+            # Only host-specific CyberPanel inspection/marker paths are isolated.
+            args = u.parser().parse_args(['--secure-update'])
+            args.apply = True
+            args.operator_snapshot_confirmed = True
+            now = dt.datetime.now(dt.timezone.utc)
+            args.window_start = (now - dt.timedelta(minutes=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
+            args.window_end = (now + dt.timedelta(minutes=10)).strftime('%Y-%m-%dT%H:%M:%SZ')
+            report = {}
+            with patch.object(u, 'inventory_report'), patch.object(u, 'versions', return_value={}), \
+                    patch.object(u, 'postflight'), patch.object(u, 'PHP_RESTART_MARKER', top / 'restart-marker'):
+                # Marker location is root-owned, not group/world writable.
+                backend.execute_apt(args, report)
+            self.assertEqual(len(report['preview']), 1)
+            self.assertTrue(report['transaction_completed'])
+            self.assertEqual(report['backup']['method'], 'operator-confirmed-snapshot')
+            self.assertTrue((top / 'restart-marker').is_file())
             self.assertEqual(subprocess.check_output(['dpkg-query', '-W', '-f=${Version}', 'lsphp82']).decode(), '2')
             cache = apt.Cache(memonly=True)
             cache['lsphp82'].mark_delete(auto_fix=False)

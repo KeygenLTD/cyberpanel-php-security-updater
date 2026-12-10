@@ -292,7 +292,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(execute.call_count, 2)
         self.assertEqual(apply_states, [False, True])
 
-    def test_secure_update_can_continue_without_backup_after_explicit_yes(self):
+    def test_secure_update_cannot_continue_without_backup(self):
         args = u.parser().parse_args(['--secure-update'])
         clean_scan = {'findings': []}
         apply_states = []
@@ -319,12 +319,12 @@ class PolicyTests(unittest.TestCase):
 
         with patch('security_scan.run_security_scan', return_value=clean_scan), \
              patch.object(u, 'execute', side_effect=fake_execute), \
-             patch('builtins.input', side_effect=['n', 'y', 'y']), \
+             patch('builtins.input', side_effect=['n']), \
              patch('fcntl.flock'), patch('builtins.open', mock_open()):
             result = u.secure_update_flow(args)
 
-        self.assertEqual(result, 0)
-        self.assertEqual(apply_states, [False, True])
+        self.assertEqual(result, 2)
+        self.assertEqual(apply_states, [False])
 
     def test_cli_apply_without_gates_fails_before_execution(self):
         result = subprocess.run([sys.executable, 'updater.py', '--apply'],

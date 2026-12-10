@@ -17,24 +17,35 @@ Update the LiteSpeed PHP packages your sites already use. A site on PHP 8.3 can 
 
 ## Releases and licensing
 
-Version 0.1.0 is the initial release series. [GitHub Releases](https://github.com/KeygenLTD/cyberpanel-php-security-updater/releases) lists published packages and their SHA-256 checksums. A package is published only after the unit, AlmaLinux and Ubuntu integration jobs pass. The existing Git-based installation and update instructions below remain supported. For reproducible installations use a published release tag rather than a moving branch; verify the accompanying checksum before extracting an archive. SHA-256 detects corruption but does not replace independent release signing.
+Version 0.2.0 addresses the CyberPanel team's review. [GitHub Releases](https://github.com/KeygenLTD/cyberpanel-php-security-updater/releases) lists published packages and their SHA-256 checksums. A package is published only after the unit, AlmaLinux and Ubuntu integration jobs pass. The existing Git-based installation and update instructions below remain supported. For reproducible installations use a published release tag rather than a moving branch; verify both the checksum and the GitHub Sigstore-signed build provenance before extracting an archive. Do not execute the moving main branch as root.
 
 This independent project is licensed under the [MIT License](LICENSE). It is not an official CyberPanel or LiteSpeed product. Automated restore is not provided; a current, tested backup or operator-confirmed recovery snapshot and post-update site checks are required.
 
 ## Install and preview
 
-On a supported server, clone the tool, link its command and run the package preview. The preview lists eligible LSPHP updates and the PHP handlers it can resolve.
+On a supported server, download the pinned release as an unprivileged user. Install GitHub CLI from a trusted package source first. Verify the archive before elevating privileges.
 
 ```bash
-sudo git clone https://github.com/KeygenLTD/cyberpanel-php-security-updater.git \
-  /opt/cyberpanel-php-security-updater
-sudo chmod 0755 /opt/cyberpanel-php-security-updater/bin/php-security-update
-sudo ln -s /opt/cyberpanel-php-security-updater/bin/php-security-update \
-  /usr/local/bin/php-security-update
+version=0.2.0
+repo=KeygenLTD/cyberpanel-php-security-updater
+name=cyberpanel-php-security-updater-$version
+gh release download "v$version" -R "$repo" -p "$name.tar.gz" -p "$name.tar.gz.sha256"
+sha256sum -c "$name.tar.gz.sha256"
+gh attestation verify "$name.tar.gz" -R "$repo" --signer-workflow "$repo/.github/workflows/ci.yml"
+```
+
+Proceed only after both checks succeed, and only into a new versioned directory. Do not overwrite a running installation.
+
+```bash
+sudo install -d -m 0755 /opt
+sudo tar --extract --gzip --file "$name.tar.gz" --directory /opt --no-same-owner --no-same-permissions --keep-old-files
+sudo chown -R root:root "/opt/$name"
+sudo chmod -R go-w "/opt/$name"
+sudo ln -s "/opt/$name/bin/php-security-update" /usr/local/bin/php-security-update
 sudo php-security-update --check
 ```
 
-If the tool is already installed, use `sudo git -C /opt/cyberpanel-php-security-updater pull --ff-only origin main`. The system Python needs DNF4/RPM bindings on AlmaLinux or `python3-apt` on Ubuntu.
+For upgrades, disable the daily timer, wait for the current maintenance service to finish, verify the new release as above, install it in a new directory, atomically replace the command symlink under root control and run the read-only check before reenabling the timer. Retain the previous version for recovery. Existing Git-based installations should migrate instead of running `git pull` as root. The system Python needs DNF4/RPM bindings on AlmaLinux or `python3-apt` on Ubuntu.
 
 ## Daily updates
 
@@ -64,7 +75,7 @@ If you manage snapshots in a provider panel, you can replace the three backup-fi
 ### 2. Enable and check the timer
 
 ```bash
-cd /opt/cyberpanel-php-security-updater
+cd "/opt/cyberpanel-php-security-updater-$version"
 sudo install -m 0644 systemd/cyberpanel-php-security-update.{service,timer} \
   /etc/systemd/system/
 sudo systemctl daemon-reload
@@ -73,7 +84,7 @@ systemctl list-timers cyberpanel-php-security-update.timer
 sudo journalctl -u cyberpanel-php-security-update.service -n 50 --no-pager
 ```
 
-To stop future scheduled runs, use `sudo systemctl disable --now cyberpanel-php-security-update.timer`. If the journal reports `transaction_completed: true` alongside an error, packages changed and a follow-up check failed. Check the site before retrying.
+To stop future scheduled runs, use `sudo systemctl disable --now cyberpanel-php-security-update.timer`. If the journal reports `transaction_completed: true` alongside an error, packages changed and a follow-up check failed. Check the site before retrying. Optional `notification_email` in daily.json sends failure notices through a configured local sendmail-compatible transport; acceptance is not delivery confirmation. A failed pre-update URL still blocks the shared package transaction rather than risk updating unhealthy sites. Stale workers trigger a bounded refresh/recheck; persistent stale mappings block updates.
 
 ## Manual security scan
 
@@ -82,13 +93,17 @@ sudo php-security-update --security-scan
 sudo php-security-update --security-scan --days 30 --interactive
 ```
 
-The scan looks for web-shell and compromise indicators in site files. Interactive review lets you inspect findings and choose whether to quarantine a file. Daily PHP maintenance does not run the scan.
+The scan looks for web-shell and compromise indicators in main and default child-domain directories. Interactive quarantine uses pinned directory descriptors, refuses symlinks and hard links, verifies moved evidence and never changes a site's file permissions. Cross-filesystem quarantine is refused; configure recovery before handling such findings manually. The private quarantine parent must exist (create with `sudo install -d -m 0700 /var/lib/cyberpanel-php-security-updater`). Ambiguous moved entries remain isolated for manual review. Daily PHP maintenance does not run the scan.
 
 Repeated scans reuse results for unchanged files, including previous findings. New or changed files are analyzed again. The cache is private to root in `/var/lib/cyberpanel-php-security-updater/scan-cache` and invalidates automatically when the scanner changes. Use `--security-scan --deep` to reanalyze all supported web files regardless of age or cache. Persistence locations keep their configured time window.
 
+## Panel PHP and WebAdmin coverage
+
+The separate CyberPanel/phpMyAdmin and OpenLiteSpeed WebAdmin PHP paths are inventoried independently. A true symlink to a managed package binary follows package upgrades; a separate copy, even if its current hash matches, requires vendor-specific maintenance and returns incomplete coverage. The updater does not overwrite independently managed binaries, restart panel services, or claim that panel/phpMyAdmin/WebAdmin HTTP functionality is verified. See [CyberPanel's response plan](https://cyberpanel.net/blog/php-security-october-2026-cyberpanel-response) for the vendor procedure. OS PHP and nonstandard custom runtimes are outside this updater's package scope.
+
 ## One-off updates
 
-Run `sudo php-security-update --secure-update` to scan files, review findings, preview the PHP package changes, and approve installation. Prepare a restorable backup before approving. Verify the affected sites through their real HTTPS routes after the update.
+Run `sudo php-security-update --secure-update` to scan files, review findings, preview the PHP package changes, and approve installation. Confirm a current recovery snapshot with a tested restore procedure, or provide a backup file, SHA-256 and restore attestation; declining recovery cancels the update. The exact approved preview is compared with the apply transaction. DNF versionlock rules block the updater rather than being bypassed. Verify the affected sites through their real HTTPS routes after the update.
 
 <details>
 <summary>Explicit apply, package policy and reports</summary>
@@ -114,7 +129,7 @@ Use `--json` for machine-readable output and `--report-prefix` to write JSON and
 <details>
 <summary>Stale PHP workers and development checks</summary>
 
-After a package update, existing workers can still hold the old PHP executable. The daily mode requests the LiteSpeed worker refresh and reports any stale workers it can still see. The one-off `--terminate-stale` option uses SIGTERM within the approved maintenance window and requires Linux pidfd support. Stock EL8 platform Python lacks that support. During maintenance, use the documented LiteSpeed procedure and verify the live sites afterwards. Keep a tested recovery plan for package or application failures.
+After a package update, existing workers can still hold the old PHP executable or deleted mapped shared libraries (including PHP extensions). The daily mode requests the LiteSpeed worker refresh and reports any stale workers it can still see. The one-off `--terminate-stale` option uses SIGTERM within the approved maintenance window and requires Linux pidfd support. Stock EL8 platform Python lacks that support. During maintenance, use the documented LiteSpeed procedure and verify the live sites afterwards. Keep a tested recovery plan for package or application failures.
 
 ```bash
 python3 -m unittest discover -s tests -v

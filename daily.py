@@ -3,6 +3,9 @@ import datetime as dt
 import json
 from pathlib import Path
 import re
+import shutil
+import subprocess
+from email.message import EmailMessage
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -27,6 +30,12 @@ def load_config(path=CONFIG):
         if (parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None
                 or parsed.password is not None or parsed.fragment or any(c.isspace() for c in url)):
             raise RuntimeError('Health URLs must use HTTPS without credentials or fragments')
+    recipient = config.get('notification_email')
+    if recipient is not None:
+        if not isinstance(recipient, str) or not re.fullmatch(r'[A-Za-z0-9.!#$%&*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', recipient):
+            raise RuntimeError('Invalid notification_email')
+        if not shutil.which('sendmail'):
+            raise RuntimeError('notification_email requires an operational local sendmail-compatible mailer')
     backup = config.get('backup')
     digest = config.get('backup_sha256')
     if config.get('operator_snapshot_confirmed') is True:
@@ -67,3 +76,23 @@ def check_sites(urls, results):
     if any('error' in result for result in results):
         failed = ', '.join(result['url'] for result in results if 'error' in result)
         raise RuntimeError('HTTPS health check failed: ' + failed)
+
+
+def notify_failure(recipient, report):
+    """Submit a minimal failure alert to the configured local mail transport."""
+    if not re.fullmatch(r'[A-Za-z0-9.!#$%&*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', recipient):
+        raise RuntimeError('Invalid notification recipient')
+    mailer = shutil.which('sendmail')
+    if not mailer:
+        raise RuntimeError('No local sendmail-compatible mailer')
+    message = EmailMessage()
+    message['To'] = recipient
+    message['Subject'] = 'CyberPanel PHP Security Updater: attention required'
+    message.set_content('Scheduled PHP maintenance did not fully complete.\n'
+                        'Package transaction completed: {}\n'
+                        'Review: journalctl -u cyberpanel-php-security-update.service\n'.format(
+                            bool(report.get('transaction_completed'))))
+    result = subprocess.run([mailer, '-i', '-t'], input=message.as_bytes(), stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, timeout=30)
+    if result.returncode:
+        raise RuntimeError('Local mailer rejected the notification')

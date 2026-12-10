@@ -48,6 +48,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     concurrency:
       group: publish-release-main
       cancel-in-progress: false
@@ -85,4 +87,19 @@ jobs:
             done
             test "$(tar -xOzf "$name.tar.gz" "$name/VERSION")" = "$version"
           )
-          gh release create "$tag" "dist/$name.tar.gz" "dist/$name.tar.gz.sha256" --target "$GITHUB_SHA" --title "$tag" --notes-file RELEASE_NOTES.md
+      - name: Sign build provenance
+        if: hashFiles('dist/*.tar.gz') != ''
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: dist/*.tar.gz
+      - name: Verify signed archive and publish
+        if: hashFiles('dist/*.tar.gz') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(cat VERSION)"
+          name="cyberpanel-php-security-updater-$version"
+          gh attestation verify "dist/$name.tar.gz" -R "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml"
+          gh release create "v$version" "dist/$name.tar.gz" "dist/$name.tar.gz.sha256" --target "$GITHUB_SHA" --title "v$version" --notes-file RELEASE_NOTES.md

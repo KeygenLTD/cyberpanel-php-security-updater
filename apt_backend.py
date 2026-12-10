@@ -71,10 +71,11 @@ def execute_apt(args, report):
             if args.manual:
                 u.manual_commands(installed, report)
             report['preview'] = preview
-            if not getattr(args, 'daily', False):
+            if args.json and not getattr(args, 'daily', False):
                 print(json.dumps({'transaction_preview': preview}, indent=2), flush=True)
             if not args.apply:
                 return
+            u.verify_approved_preview(args, report)
             if incoming or not getattr(args, 'daily', False):
                 report['backup'] = u.apply_backup(args)
                 u.window(args.window_start, args.window_end)

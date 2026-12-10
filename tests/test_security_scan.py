@@ -85,6 +85,29 @@ class SecurityScanTests(unittest.TestCase):
             self.assertTrue(Path(result['manifest']).is_file())
             self.assertEqual(s.sha256_file(Path(result['target'])), digest)
 
+    @unittest.skipUnless(os.name == 'posix', 'Linux dirfd required')
+    def test_quarantine_rejects_symlink_swap_without_chmod(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            source = base / 'shell.php'
+            victim = base / 'victim'
+            victim.write_text('untouched')
+            victim.chmod(0o644)
+            source.write_text('malicious')
+            digest = s.sha256_file(source)
+            original_rename = os.rename
+
+            def swap(src, dst, **kwargs):
+                source.unlink()
+                source.symlink_to(victim)
+                return original_rename(src, dst, **kwargs)
+
+            with patch.object(s.os, 'rename', side_effect=swap):
+                with self.assertRaisesRegex(RuntimeError, 'race detected'):
+                    s.quarantine(source, digest, root=base / 'q')
+            self.assertEqual(victim.read_text(), 'untouched')
+            self.assertEqual(victim.stat().st_mode & 0o777, 0o644)
+
     def test_quarantine_refuses_changed_file(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
