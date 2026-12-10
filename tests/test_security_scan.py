@@ -3,6 +3,8 @@ import io
 import tempfile
 from pathlib import Path
 import unittest
+import os
+from unittest.mock import patch
 
 import security_scan as s
 

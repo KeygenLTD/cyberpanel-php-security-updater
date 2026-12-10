@@ -36,6 +36,8 @@ def independent_runtimes(managed, targets=TARGETS):
             # Only a true alias tracks future package replacement. A matching
             # independent copy today is not guaranteed to be maintained tomorrow.
             if path.is_symlink() and resolved in managed:
+                # Verify the resolved binary is a trusted regular file.
+                item['sha256'] = digest(resolved)
                 item.update(state='managed-alias', version=managed[resolved])
             else:
                 item['sha256'] = digest(resolved)

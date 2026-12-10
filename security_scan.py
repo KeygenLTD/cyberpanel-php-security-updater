@@ -374,6 +374,9 @@ def quarantine(path, expected_sha256, root=DEFAULT_QUARANTINE):
         # The application state parent must already be private/trusted.
         # Create the final root through its pinned, non-symlink parent.
         quarantine_parent = open_directory(root.parent)
+        info = os.fstat(quarantine_parent)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise RuntimeError('Quarantine parent must be owned by the invoking user and not writable by others')
         dest = private_directory_at(quarantine_parent, root.name)
         # Fresh directory per event prevents overwriting any prior evidence.
         key = expected_sha256 + '-' + uuid.uuid4().hex

@@ -17,7 +17,7 @@ Update the LiteSpeed PHP packages your sites already use. A site on PHP 8.3 can 
 
 ## Releases and licensing
 
-Version 0.2.0 addresses the CyberPanel team's review. [GitHub Releases](https://github.com/KeygenLTD/cyberpanel-php-security-updater/releases) lists published packages and their SHA-256 checksums. A package is published only after the unit, AlmaLinux and Ubuntu integration jobs pass. The existing Git-based installation and update instructions below remain supported. For reproducible installations use a published release tag rather than a moving branch; verify both the checksum and the GitHub Sigstore-signed build provenance before extracting an archive. Do not execute the moving main branch as root.
+Version 0.2.0 addresses the CyberPanel team's review. [GitHub Releases](https://github.com/KeygenLTD/cyberpanel-php-security-updater/releases) lists published packages and their SHA-256 checksums. A package is published only after the unit, AlmaLinux and Ubuntu integration jobs pass. For reproducible installations use a published release tag rather than a moving branch; verify both the checksum and the GitHub Sigstore-signed build provenance before extracting an archive. Do not execute the moving main branch as root.
 
 This independent project is licensed under the [MIT License](LICENSE). It is not an official CyberPanel or LiteSpeed product. Automated restore is not provided; a current, tested backup or operator-confirmed recovery snapshot and post-update site checks are required.
 
@@ -38,7 +38,11 @@ Proceed only after both checks succeed, and only into a new versioned directory.
 
 ```bash
 sudo install -d -m 0755 /opt
-sudo tar --extract --gzip --file "$name.tar.gz" --directory /opt --no-same-owner --no-same-permissions --keep-old-files
+# Copy into a root-owned staging directory, reverify there, then extract.
+sudo install -d -m 0700 /opt/.cyberpanel-updater-staging
+sudo install -m 0600 "$name.tar.gz" "$name.tar.gz.sha256" /opt/.cyberpanel-updater-staging/
+sudo sh -c 'cd /opt/.cyberpanel-updater-staging && sha256sum -c "$1.tar.gz.sha256" && gh attestation verify "$1.tar.gz" -R "$2" --signer-workflow "$2/.github/workflows/ci.yml"' sh "$name" "$repo"
+sudo tar --extract --gzip --file "/opt/.cyberpanel-updater-staging/$name.tar.gz" --directory /opt --no-same-owner --no-same-permissions --keep-old-files
 sudo chown -R root:root "/opt/$name"
 sudo chmod -R go-w "/opt/$name"
 sudo ln -s "/opt/$name/bin/php-security-update" /usr/local/bin/php-security-update
