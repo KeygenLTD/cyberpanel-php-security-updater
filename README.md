@@ -1,5 +1,7 @@
 # CyberPanel PHP Security Updater
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![CI](https://github.com/KeygenLTD/cyberpanel-php-security-updater/actions/workflows/ci.yml/badge.svg)](https://github.com/KeygenLTD/cyberpanel-php-security-updater/actions/workflows/ci.yml)
+
 Update the LiteSpeed PHP packages your sites already use. A site on PHP 8.3 can receive an 8.3 patch while keeping the same PHP selection in CyberPanel.
 
 **CyberPanel + OpenLiteSpeed** · AlmaLinux 8, 9 and 10 · Ubuntu 22.04 and 24.04
@@ -12,6 +14,12 @@ Update the LiteSpeed PHP packages your sites already use. A site on PHP 8.3 can 
 | Update PHP and check sites every day | [Enable daily updates](#daily-updates) |
 | Scan site files for suspicious changes | `sudo php-security-update --security-scan` |
 | Review and apply updates now | `sudo php-security-update --secure-update` |
+
+## Releases and licensing
+
+Version 0.1.0 is the initial release series. [GitHub Releases](https://github.com/KeygenLTD/cyberpanel-php-security-updater/releases) lists published packages and their SHA-256 checksums. A package is published only after the unit, AlmaLinux and Ubuntu integration jobs pass. The existing Git-based installation and update instructions below remain supported. For reproducible installations use a published release tag rather than a moving branch; verify the accompanying checksum before extracting an archive. SHA-256 detects corruption but does not replace independent release signing.
+
+This independent project is licensed under the [MIT License](LICENSE). It is not an official CyberPanel or LiteSpeed product. Automated restore is not provided; a current, tested backup or operator-confirmed recovery snapshot and post-update site checks are required.
 
 ## Install and preview
 

@@ -41,3 +41,48 @@ jobs:
         env:
           LSPHP_APT_CONTAINER_TEST: '1'
         run: python3 -m unittest discover -s tests -v
+
+  publish-release:
+    needs: [lint-unit, almalinux, ubuntu]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-release-main
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build and publish the tested source release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(cat VERSION)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; refusing to overwrite it."
+            exit 0
+          fi
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            test "$(git rev-list -n 1 "$tag")" = "$GITHUB_SHA"
+          fi
+          name="cyberpanel-php-security-updater-$version"
+          mkdir -p dist
+          git archive --format=tar.gz --prefix="$name/" --output="dist/$name.tar.gz" "$GITHUB_SHA"
+          (
+            cd dist
+            sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+            sha256sum --check "$name.tar.gz.sha256"
+            tar -tzf "$name.tar.gz" > archive-contents.txt
+            for required in LICENSE VERSION README.md updater.py apt_backend.py daily.py bin/php-security-update; do
+              grep -Fx "$name/$required" archive-contents.txt
+            done
+            test "$(tar -xOzf "$name.tar.gz" "$name/VERSION")" = "$version"
+          )
+          gh release create "$tag" "dist/$name.tar.gz" "dist/$name.tar.gz.sha256" --target "$GITHUB_SHA" --title "$tag" --notes-file RELEASE_NOTES.md
