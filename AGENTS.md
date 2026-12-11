@@ -1,6 +1,16 @@
 # Keygen LTD — Mühendislik standardı / Engineering standard
 <!-- keygen-engineering-standard:v1 -->
 
+<!-- keygen-complete-delivery:v1 -->
+## Keygen LTD — Eksiksiz teslim ilkesi (11 Aralık 2026)
+
+- İşin tamamını teslim et. Araştır, mevcut sistemi incele, kabul kriterlerini belirle, uygula, test et, belgele ve sonuçları doğrula. Uygulama istenmişse yalnızca plan veya öneriyle yetinme.
+- Gerçek, kalıcı çözüm mümkünken geçici çözüm, göstermelik işlev, üretimde mock veya ertelenmiş bağlantı bırakma. İstenen kapsam içindeki kolayca tamamlanabilecek açık uçları, hata yollarını ve gerekli entegrasyonları kapat.
+- Tamamlanma ölçütü kodun varlığı değil, istenen gerçek davranışın güvenli ve sürdürülebilir biçimde çalışmasıdır. Testleri atlama; mümkün ve yetkili olduğunda gerçek kullanıcı akışını uçtan uca doğrula. Derleme ve CI başarısını üretim kanıtıyla karıştırma.
+- Kullanım, yapılandırma, operasyon ve kurtarma belgelerini değişikliğe uygun biçimde güncelle. Sonuçları kanıtlarıyla bildir; doğrulanmamış, eksik veya engellenmiş işleri açıkça ayır.
+- Karmaşıklık tek başına işi yarım bırakma gerekçesi değildir. Gerçek erişim, zaman, kaynak ve güvenlik sınırlarında yapılabilen kısmı tamamla; olmayan yetki veya sonucu uydurma, gelecekte kendiliğinden tamamlanacağına söz verme.
+- Kalite çıtası “idare eder” değil, kapsam dahilinde gerçekten bitmiş ve kullanılabilir teslimattır. Gereksiz kapsam genişletme, maliyet veya tekrar oluşturma; önemli mimari ve güvenlik kararlarında mevcut onay kurallarını koru.
+
 Bu kurallar tüm insan ve AI katkıcıları için geçerlidir. Her yeni görevde bu dosyayı, ilgili alt dizin talimatlarını ve proje dokümantasyonunu oku. Projeye özgü kuralları koru. Çelişkileri veya önemli mimari kararları açıkça bildir; yetki verilmeden kapsamı, güvenlik modelini veya mimariyi değiştirme.
 
 ## 1. Gerçek ürün, gerçek sonuç
