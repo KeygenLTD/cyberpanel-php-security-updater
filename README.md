@@ -2,9 +2,11 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![CI](https://github.com/KeygenLTD/cyberpanel-php-security-updater/actions/workflows/ci.yml/badge.svg)](https://github.com/KeygenLTD/cyberpanel-php-security-updater/actions/workflows/ci.yml)
 
-Update the LiteSpeed PHP packages your sites already use. A site on PHP 8.3 can receive an 8.3 patch while keeping the same PHP selection in CyberPanel.
+Apply LiteSpeed PHP (LSPHP) updates on CyberPanel servers while keeping each site on its current PHP branch. A site on PHP 8.3 can receive an 8.3 patch while keeping the same PHP selection in CyberPanel.
 
 **CyberPanel + OpenLiteSpeed** · AlmaLinux 8, 9 and 10 · Ubuntu 22.04 and 24.04
+
+[Install and preview](#install-and-preview) · [Daily updates](#daily-updates) · [Share on X](https://twitter.com/intent/tweet?text=CyberPanel%20PHP%20Security%20Updater&url=https%3A%2F%2Fgithub.com%2FKeygenLTD%2Fcyberpanel-php-security-updater) · [LinkedIn](https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fgithub.com%2FKeygenLTD%2Fcyberpanel-php-security-updater)
 
 ![Daily PHP maintenance flow: check HTTPS, update LSPHP packages on the same branch, then verify HTTPS and PHP workers](docs/daily-php-flow.svg)
 
@@ -159,3 +161,7 @@ shellcheck bin/php-security-update
 [CI](.github/workflows/ci.yml) includes Linux package transaction tests. See [OpenLiteSpeed detached PHP](https://docs.openlitespeed.org/config/php/detached/) and [PHP support lifecycle](https://www.php.net/supported-versions.php).
 
 </details>
+
+---
+
+Use **Star** to save this repository on GitHub. Explore [Linux Kernel Security Updater](https://github.com/KeygenLTD/linux-kernel-security-updater) or browse [Keygen LTD projects](https://github.com/KeygenLTD).
